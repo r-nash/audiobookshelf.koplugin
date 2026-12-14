@@ -58,8 +58,7 @@ function BookDetailsWidget:init()
             text = _("Could not load book details. Check network and settings."),
             timeout = 2,
         })
-        -- close the widget to avoid crashes elsewhere
-        UIManager:close(self)
+        -- leave the widget empty: the caller checks book_info before showing it
         return
     end
 
@@ -196,25 +195,25 @@ function BookDetailsWidget:genBookDetails()
     local metadata_label_group = VerticalGroup:new{
         align = "left",
         TextWidget:new{ -- book publish year
-            text = "Publish year",
+            text = _("Publish year"),
             face = self.small_font,
             alignment = "left",
             fgcolor = Blitbuffer.COLOR_GRAY_9,
         },
         TextWidget:new{ -- book publish year
-            text = "Publisher",
+            text = _("Publisher"),
             face = self.small_font,
             alignment = "left",
             fgcolor = Blitbuffer.COLOR_GRAY_9,
         },
         TextWidget:new{ -- book publish year
-            text = "Genres",
+            text = _("Genres"),
             face = self.small_font,
             alignment = "left",
             fgcolor = Blitbuffer.COLOR_GRAY_9,
         },
         TextWidget:new{ -- book publish year
-            text = "Language",
+            text = _("Language"),
             face = self.small_font,
             alignment = "left",
             fgcolor = Blitbuffer.COLOR_GRAY_9,

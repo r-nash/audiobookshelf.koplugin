@@ -4,7 +4,7 @@ local AudiobookshelfBrowser = require("audiobookshelf/audiobookshelfbrowser")
 local NetworkMgr = require("ui/network/manager")
 local BookMapping = require("audiobookshelf/bookmapping")
 local ProgressSync = require("audiobookshelf/progresssync")
-local ButtonDialogTitle = require("ui/widget/buttondialogtitle")
+local ButtonDialog = require("ui/widget/buttondialog")
 local InfoMessage = require("ui/widget/infomessage")
 local InputDialog = require("ui/widget/inputdialog")
 local SpinWidget = require("ui/widget/spinwidget")
@@ -38,6 +38,12 @@ function Audiobookshelf:onDispatcherRegisterActions()
         event = "ABSPullProgress",
         title = _("Pull progress from Audiobookshelf"),
         general = true,
+    })
+    Dispatcher:registerAction("abs_jump_to_audiobook", {
+        category = "none",
+        event = "ABSJumpToAudiobook",
+        title = _("Jump to Audiobookshelf audiobook position"),
+        reader = true,
     })
 end
 
@@ -77,14 +83,27 @@ end
 function Audiobookshelf:onReaderReady()
     self:initSyncForDocument()
 
-    local sync_settings = self:getSyncSettings()
-    if sync_settings.auto_pull_on_open and ProgressSync.current_mapping then
-        UIManager:scheduleIn(0.5, function()
-            if ProgressSync.current_mapping and ProgressSync:canAutoSync() then
-                ProgressSync:checkAndPromptServerProgress(false)
-            end
-        end)
-    end
+    self:scheduleAutoCheck(0.5)
+end
+
+-- The automatic check on opening a book, waking, and Wi-Fi reconnecting.
+-- With "auto-pull on open" it asks when the server moved; with either
+-- automatic push it also sends a position that couldn't be pushed while
+-- offline (e.g. at sleep, when Wi-Fi is usually already off), if the server
+-- is unchanged.
+function Audiobookshelf:scheduleAutoCheck(delay)
+    if not self.ui.document or not ProgressSync.current_mapping then return end
+    local settings = self:getSyncSettings()
+    local opts = {
+        prompt = settings.auto_pull_on_open and true or false,
+        push = (settings.auto_push_on_close or settings.auto_push_on_page_turn) and true or false,
+    }
+    if not opts.prompt and not opts.push then return end
+    UIManager:scheduleIn(delay, function()
+        if self.ui.document then
+            ProgressSync:autoCheck(opts)
+        end
+    end)
 end
 
 function Audiobookshelf:onPageUpdate(pageno)
@@ -96,21 +115,35 @@ function Audiobookshelf:onCloseDocument()
     local sync_settings = self:getSyncSettings()
     if sync_settings.auto_push_on_close and ProgressSync.current_mapping
             and ProgressSync:canAutoSync() then
-        ProgressSync:pushProgress(true)
+        ProgressSync:pushProgress(true, nil, true)
     end
     ProgressSync:reset()
 end
 
 -- Most reading sessions end with the cover closed, not the book, so also
--- push when the device goes to sleep (if still online).
+-- push when the device goes to sleep, if Wi-Fi is still on. On devices that
+-- turn Wi-Fi off before sleeping (Kobo and others), the position is sent
+-- when Wi-Fi reconnects instead (see onNetworkConnected).
 function Audiobookshelf:onSuspend()
     if not self.ui.document then return end
     local sync_settings = self:getSyncSettings()
     if sync_settings.auto_push_on_close and ProgressSync.current_mapping
             and ProgressSync:canAutoSync() then
         ProgressSync:cancelScheduledPush()
-        ProgressSync:pushProgress(true)
+        ProgressSync:pushProgress(true, nil, true)
     end
+end
+
+-- On waking, check the server again: you may have read elsewhere meanwhile.
+-- On devices that keep Wi-Fi on while asleep this is the only trigger; where
+-- Wi-Fi comes back later, onNetworkConnected runs the check instead.
+function Audiobookshelf:onResume()
+    self:scheduleAutoCheck(5)
+end
+
+function Audiobookshelf:onNetworkConnected()
+    ProgressSync:onNetworkConnected()
+    self:scheduleAutoCheck(1)
 end
 
 function Audiobookshelf:onABSPushProgress()
@@ -122,7 +155,7 @@ function Audiobookshelf:onABSPushProgress()
         return true
     end
 
-    NetworkMgr:runWhenOnline(function()
+    NetworkMgr:runWhenConnected(function()
         ProgressSync:pushProgress(true, function(success, err)
             if success then
                 UIManager:show(InfoMessage:new{
@@ -131,8 +164,10 @@ function Audiobookshelf:onABSPushProgress()
                 })
             else
                 UIManager:show(InfoMessage:new{
-                    text = _("Failed to push progress."),
-                    timeout = 3,
+                    text = err == "not_found"
+                        and _("Audiobookshelf doesn't have this book (it was deleted there, or the server address is wrong). Link it again to keep syncing it.")
+                        or _("Failed to push progress."),
+                    timeout = 4,
                 })
             end
         end)
@@ -149,8 +184,24 @@ function Audiobookshelf:onABSPullProgress()
         return true
     end
 
-    NetworkMgr:runWhenOnline(function()
+    NetworkMgr:runWhenConnected(function()
         ProgressSync:checkAndPromptServerProgress(true)
+    end)
+    return true
+end
+
+-- Asks before moving the book to where you are in the audiobook.
+function Audiobookshelf:onABSJumpToAudiobook()
+    if not self.ui.document then return end
+    if not ProgressSync.current_mapping then
+        UIManager:show(InfoMessage:new{
+            text = _("This book is not linked to Audiobookshelf."),
+            timeout = 3,
+        })
+        return true
+    end
+    NetworkMgr:runWhenConnected(function()
+        require("audiobookshelf/audiobookposition").offer(self.ui, ProgressSync.current_mapping)
     end)
     return true
 end
@@ -163,9 +214,21 @@ function Audiobookshelf:addToMainMenu(menu_items)
             {
                 text = _("Browse library"),
                 callback = function()
-                    NetworkMgr:runWhenOnline(function()
+                    NetworkMgr:runWhenConnected(function()
                         UIManager:show(AudiobookshelfBrowser:new())
                     end)
+                end,
+            },
+            {
+                text = _("Link books in a folder…"),
+                callback = function()
+                    require("audiobookshelf/autolinkui"):new():start()
+                end,
+            },
+            {
+                text = _("Update book metadata…"),
+                callback = function()
+                    require("audiobookshelf/metadatasyncui"):new{ ui = self.ui }:start()
                 end,
                 separator = true,
             },
@@ -185,6 +248,15 @@ function Audiobookshelf:addToMainMenu(menu_items)
                 end,
                 callback = function()
                     self:onABSPullProgress()
+                end,
+            },
+            {
+                text = _("Jump to audiobook position"),
+                enabled_func = function()
+                    return ProgressSync.current_mapping ~= nil
+                end,
+                callback = function()
+                    self:onABSJumpToAudiobook()
                 end,
             },
             {
@@ -286,6 +358,7 @@ function Audiobookshelf:showUnlinkDialog()
             if self.ui.document then
                 BookMapping:removeMapping(self.ui.document.file)
                 ProgressSync.current_mapping = nil
+                ProgressSync.item_gone = nil
                 UIManager:show(InfoMessage:new{
                     text = _("Book unlinked."),
                     timeout = 2,
@@ -322,7 +395,7 @@ function Audiobookshelf:showLinkDialog()
                         local query = self.link_dialog:getInputText()
                         UIManager:close(self.link_dialog)
                         if query and #query > 0 then
-                            NetworkMgr:runWhenOnline(function()
+                            NetworkMgr:runWhenConnected(function()
                                 self:searchAndShowLinkResults(query)
                             end)
                         end
@@ -398,7 +471,7 @@ function Audiobookshelf:showLinkResultsDialog(results)
         },
     })
 
-    self.results_dialog = ButtonDialogTitle:new{
+    self.results_dialog = ButtonDialog:new{
         title = _("Select book to link"),
         buttons = buttons,
     }

@@ -143,13 +143,11 @@ function EbookFileWidget:downloadFile()
         UIManager:scheduleIn(1, function()
             local code = AudiobookshelfApi:downloadFile(self.book_id, self.ino, safeFilename, path)
             if code == 200 then
-                local full_path = path .. "/" .. safeFilename
+                local full_path = (path:sub(-1) == "/" and path or path .. "/") .. safeFilename
                 -- Audiobookshelf keeps one reading position per book, so only the
                 -- book's main ebook file is linked for progress sync.
-                if self.is_primary then
-                    BookMapping:setMapping(full_path, self.book_id, self.ino, self.book_title or self.filename)
-                    logger.dbg("EbookFileWidget: linked downloaded book to", self.book_id)
-                end
+                BookMapping:linkDownload(full_path, self.is_primary, self.book_id, self.ino,
+                    self.book_title or self.filename)
 
                 local confirm = ConfirmBox:new{
                     text = T(_("File saved to:\n%1\nWould you like to read the downloaded book now?"),
@@ -185,16 +183,19 @@ function EbookFileWidget:downloadFile()
         local filesize_str = self.size_in_bytes and util.getFriendlySize(self.size_in_bytes) or _("N/A")
 
         return T(_("Filename:\n%1\n\nFile size:\n%2\n\nDownload filename:\n%3\n\nDownload folder:\n%4"),
-            original_filename, filesize_str, filename, BD.dirpath(path))
+            original_filename, filesize_str, filename, path and BD.dirpath(path) or _("(choose a folder)"))
     end
 
-    local download_dir = Settings:read("download_dir") or G_reader_settings:readSetting("lastdir")
+    local download_dir = Settings:read("download_dir")
+    if not download_dir and G_reader_settings then
+        download_dir = G_reader_settings:readSetting("lastdir") or G_reader_settings:readSetting("home_dir")
+    end
     local chosen_filename = self.filename
 
     local buttons = {
         {
             {
-                text = "Choose folder",
+                text = _("Choose folder"),
                 callback = function()
                     require("ui/downloadmgr"):new{
                         onConfirm = function(path)
@@ -252,6 +253,10 @@ function EbookFileWidget:downloadFile()
             {
                 text = _("Download"),
                 callback = function()
+                    if not download_dir then
+                        UIManager:show(InfoMessage:new{ text = _("Choose a download folder first."), timeout = 3 })
+                        return
+                    end
                     UIManager:close(self.download_dialog)
                     -- call parent close callback safely without passing this widget as `self`
                     local callback_close = function()
@@ -262,11 +267,11 @@ function EbookFileWidget:downloadFile()
 
                     -- ensure chosen_filename is sanitized for existence check
                     local safeFilename = util.getSafeFilename(chosen_filename, download_dir, 230)
-                    local fullpath = (download_dir == "/" and ("/" .. safeFilename)) or (download_dir .. "/" .. safeFilename)
+                    local fullpath = (download_dir:sub(-1) == "/" and download_dir or download_dir .. "/") .. safeFilename
 
                     if lfs.attributes(fullpath) then
                         UIManager:show(ConfirmBox:new{
-                            text = _("File already exists. Would you like to overwrite it?"),
+                            text = _("File already exists. Would you like to overwrite it?\n\nKOReader's reading position, highlights and notes for that file will apply to the new one."),
                             ok_callback = function()
                                 startDownloadFile(chosen_filename, download_dir, callback_close)
                             end
